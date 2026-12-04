@@ -169,6 +169,14 @@ def dice_loss(logits, target, eps=1.0):
     den = p.sum(dim=(1, 2)) + target.sum(dim=(1, 2)) + eps
     return 1 - (num / den).mean()
 
+def tversky_loss(logits, target, alpha=0.7, beta=0.3, smooth=1.0):
+    """Tversky loss: alpha>beta фокус на полноте (recall)"""
+    p = torch.sigmoid(logits)
+    tp = (p * target).sum()
+    fn = ((1 - p) * target).sum()
+    fp = (p * (1 - target)).sum()
+    tversky = (tp + smooth) / (tp + alpha * fn + beta * fp + smooth)
+    return 1 - tversky
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
