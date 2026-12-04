@@ -1,0 +1,11 @@
+numpy
+pandas
+shapely>=2.0
+geopandas>=0.14
+pyproj
+pyogrio
+rasterio
+scipy
+scikit-image
+opencv-python-headless
+torch

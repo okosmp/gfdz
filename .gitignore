@@ -1,0 +1,6 @@
+.venv/
+user_data/
+__pycache__/
+tmp_test/
+*.pt
+*.pyc
