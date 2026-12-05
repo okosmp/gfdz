@@ -17,7 +17,7 @@
 к соседу с самой длинной общей границей (--min-ha). Итог — слой, который проходит вашу же проверку (gfdz_qa.py)
 без ручной нарезки.
 """
-import argparse, glob, json, os, sys, time
+import argparse, glob, json, math, os, sys, time
 import numpy as np, torch, rasterio, shapely, geopandas as gpd
 from pyproj import CRS
 
@@ -26,9 +26,14 @@ from gfdz_local import UNet2, predict, detect_ink, lines_from_prob, save_lines, 
 from auto_polygons import auto_polygons
 
 
-def px_area_m2(src):
-    """площадь одного пикселя сетки границ, м2. Сетка всегда ~2 м (512 м / 256 пикселей), независимо от разрешения растра."""
-    return (GROUND / N) ** 2
+def px_area_m2(src, native=False):
+    """площадь одного пикселя сетки границ, м2. Обычно сетка ~2 м (512 м / 256 пикселей);
+    при --native сетка равна сетке растра, и площадь считается по его собственному шагу."""
+    if not native:
+        return (GROUND / N) ** 2
+    attrs = abs(src.transform.a) * (111320.0 * math.cos(math.radians((src.bounds.top + src.bounds.bottom) / 2)) if src.crs.is_geographic else 1.0)
+    ey = abs(src.transform.e) * (110574.0 if src.crs.is_geographic else 1.0)
+    return attrs * ey
 
 
 def one(raster, out, model, contour_path, args, log):
@@ -42,7 +47,8 @@ def one(raster, out, model, contour_path, args, log):
     log(f'{os.path.basename(raster)}: {src.width}x{src.height} px, СК {crs.to_epsg() or crs.to_string()}, чернила = {0 if inkzero else 1}')
     log('ЭТАП 1/3: сеть читает растр (первые минуты без цифр — нормально)')
     B, K, geo = predict(src, model, contour.bounds if contour is not None else None, mx, inkzero,
-                        stride=args.stride, device=args.device_resolved, duty=args.duty, contour=contour, log=log)
+                        stride=args.stride, device=args.device_resolved, duty=args.duty, contour=contour, log=log,
+                        native=args.native)
     log('ЭТАП 2/3: линии реза')
     L, pm = lines_from_prob(B, src.transform, geo, args.hi, args.lo, args.minlen, args.pmean)
     g = gpd.GeoDataFrame({'p_gran': np.round(pm, 3)}, geometry=L, crs=crs)
@@ -57,7 +63,7 @@ def one(raster, out, model, contour_path, args, log):
         log('  ВНИМАНИЕ: линий не найдено — понизьте --hi/--lo или проверьте модель/растр')
     log('ЭТАП 3/3: полигоны (тип по площади, склейка лишних границ, осколки к соседям)')
     pg = auto_polygons(B, K, src.transform, geo, crs, contour, hi=args.poly_hi, lo=args.poly_lo, merge_p=args.merge_p,
-                       min_ha=args.min_ha, close=args.close, px_m2=px_area_m2(src), log=log)
+                       min_ha=args.min_ha, close=args.close, px_m2=px_area_m2(src, args.native), log=log)
     if args.kolhoz: pg['Kolhoz'] = args.kolhoz
     if args.mo: pg['MO'] = args.mo
     shp = os.path.join(out, 'poligony_auto.shp')
@@ -81,6 +87,7 @@ def main():
     ap.add_argument('--hi', type=float, default=0.3); ap.add_argument('--lo', type=float, default=0.15)
     ap.add_argument('--minlen', type=int, default=8); ap.add_argument('--pmean', type=float, default=0.55)
     ap.add_argument('--merge-p', type=float, default=0.0); ap.add_argument('--min-ha', type=float, default=0.1)
+    ap.add_argument('--native', action='store_true', help='модель обучена на нативном разрешении (--native в train.py)')
     ap.add_argument('--close', type=int, default=1, help='закрытие щелей в линиях, пикселей сетки')
     ap.add_argument('--poly-hi', type=float, default=0.1, help='порог границ для полигонов (ниже --hi: больше разрезов)')
     ap.add_argument('--poly-lo', type=float, default=0.05, help='нижний порог гистерезиса для полигонов')

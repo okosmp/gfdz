@@ -88,9 +88,11 @@ def tile_inputs(src, x0, y0, wf, hf, mx, inkzero):
     return np.stack([ink, wide, near]).astype(np.float32), float(inkn.mean())
 
 
-def predict(src, model, bounds, mx, inkzero, stride=0.5, log=print, device='cpu', duty=1.0, contour=None, tta=False):
+def predict(src, model, bounds, mx, inkzero, stride=0.5, log=print, device='cpu', duty=1.0, contour=None, tta=False, native=False):
+    """native=True: плитка — это N пикселей растра как есть, сетка результата равна сетке растра
+    (1 пиксель = пиксель скана). native=False: плитка всегда 512 м, сетка результата 2 м."""
     lat = np.radians((src.bounds.top+src.bounds.bottom)/2); sx = abs(src.transform.a)*111320*np.cos(lat) if src.crs.is_geographic else abs(src.transform.a); sy = abs(src.transform.e)*110574 if src.crs.is_geographic else abs(src.transform.e)
-    w = int(GROUND/sx); h = int(GROUND/sy); cx = N/w; cy = N/h; W,H = src.width, src.height
+    w = N if native else int(GROUND/sx); h = N if native else int(GROUND/sy); cx = N/w; cy = N/h; W,H = src.width, src.height
     if bounds is not None:
         c0,r0 = ~src.transform*(bounds[0],bounds[3]); c1,r1 = ~src.transform*(bounds[2],bounds[1]); xa,xb,ya,yb = max(int(c0),0),min(int(c1),W),max(int(r0),0),min(int(r1),H)
     else: xa,xb,ya,yb = 0,W,0,H

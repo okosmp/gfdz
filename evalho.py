@@ -5,7 +5,7 @@
 Кэш: user_data/eval_<tag>/<имя>_B.npy, _K.npy, _geo.json
 Печатает по каждому колхозу метрики линий (4/8 м), IoU полигонов, верность типа.
 """
-import argparse, glob, json, os, sys, time
+import argparse, glob, json, math, os, sys, time
 import numpy as np, torch, rasterio, shapely, geopandas as gpd
 from affine import Affine
 from scipy import ndimage as ndi
@@ -16,7 +16,7 @@ from selfcheck import load, boundary_pr, polygon_scores
 from auto_polygons import auto_polygons
 
 
-def get_pred(model, tif, shp, dev, cache, log=print):
+def get_pred(model, tif, shp, dev, cache, log=print, native=False):
     os.makedirs(cache, exist_ok=True)
     stem = os.path.splitext(os.path.basename(tif))[0]
     fb, fk, fg = (os.path.join(cache, stem + s) for s in ('_B.npy', '_K.npy', '_geo.json'))
@@ -28,7 +28,7 @@ def get_pred(model, tif, shp, dev, cache, log=print):
         mx, inkz = detect_ink(src)
         contour = shapely.union_all(truth.geometry.values)
         t0 = time.time()
-        B, K, geo = predict(src, model, contour.bounds, mx, inkz, stride=0.8, device=dev, contour=contour, log=lambda s: None)
+        B, K, geo = predict(src, model, contour.bounds, mx, inkz, stride=0.8, device=dev, contour=contour, log=lambda s: None, native=native)
         np.save(fb, B); np.save(fk, K); json.dump({'geo': list(geo)}, open(fg, 'w'))
         log('  %s: посчитано за %.0f с' % (stem, time.time() - t0))
     return src, truth, B, K, geo
@@ -40,6 +40,7 @@ def main():
     ap.add_argument('--data', default='user_data/pairs_ho')
     ap.add_argument('--out', default='user_data');     ap.add_argument('--hi', type=float, default=0.3); ap.add_argument('--lo', type=float, default=0.15)
     ap.add_argument('--poly', action='store_true'); ap.add_argument('--min-ha', type=float, default=0.5); ap.add_argument('--merge-p', type=float, default=0.4)
+    ap.add_argument('--native', action='store_true', help='сетка = нативное разрешение скана (как при обучении с --native)')
     ap.add_argument('--device', default='cpu'); ap.add_argument('--threads', type=int, default=4)
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
@@ -52,10 +53,13 @@ def main():
         if shp: files.append((p, shp))
     rows = []
     for tif, shp in files:
-        src, truth, B, K, geo = get_pred(model, tif, shp, a.device, cache)
+        src, truth, B, K, geo = get_pred(model, tif, shp, a.device, cache, native=a.native)
         aff = src.transform * Affine.translation(geo[0], geo[1]) * Affine.scale(1 / geo[2], 1 / geo[3])
-        p4, r4, f4 = boundary_pr(B, truth, aff, a.hi, 2)
-        p8, r8, f8 = boundary_pr(B, truth, aff, a.hi, 4)
+        attrs = (src.transform.a * 111320 * math.cos(math.radians((src.bounds.top + src.bounds.bottom) / 2))) if src.crs.is_geographic else abs(src.transform.a)
+        gm = attrs / geo[2]                     # размер пикселя сетки в метрах
+        t4 = max(1, int(round(4.0 / gm))); t8 = max(1, int(round(8.0 / gm)))
+        p4, r4, f4 = boundary_pr(B, truth, aff, a.hi, t4)
+        p8, r8, f8 = boundary_pr(B, truth, aff, a.hi, t8)
         line = '  %-12s линии 4м: %.2f/%.2f/%.2f | 8м: %.2f/%.2f' % (os.path.basename(tif), p4, r4, f4, p8, r8)
         row = dict(map=os.path.basename(tif), p4=p4, r4=r4, f4=f4, p8=p8, r8=r8)
         if a.poly:

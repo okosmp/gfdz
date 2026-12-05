@@ -69,7 +69,7 @@ def norm_tip(s):
 
 class Pair:
     """одна пара растр+шейп: держит открытый растр и геометрию, режет плитки как при работе"""
-    def __init__(self, tif, shp, log=print):
+    def __init__(self, tif, shp, log=print, native=False):
         self.tif, self.shp = tif, shp
         self.src = rasterio.open(tif)
         if self.src.crs is None: raise RuntimeError('у растра нет СК: ' + tif)
@@ -91,9 +91,13 @@ class Pair:
             lat = math.radians((self.bounds.top + self.bounds.bottom) / 2)
             ax, ey = ax * 111320 * math.cos(lat), ey * 110574
         self.km = (self.src.width * ax / 1000, self.src.height * ey / 1000)
-        self.w = int(round(GROUND / (abs(self.src.transform.a) * 111320 * math.cos(math.radians((self.bounds.top + self.bounds.bottom) / 2)))) if self.src.crs.is_geographic else round(GROUND / abs(self.src.transform.a)))
-        self.h = int(round(GROUND / (abs(self.src.transform.e) * 110574)) if self.src.crs.is_geographic else round(GROUND / abs(self.src.transform.e)))
-        self.w = max(self.w, 32); self.h = max(self.h, 32)
+        if native:
+            # native: плитка = 256 пикселей скана как есть, сетка целей — сетка растра (без апсемпла)
+            self.w = self.h = N
+        else:
+            self.w = int(round(GROUND / (abs(self.src.transform.a) * 111320 * math.cos(math.radians((self.bounds.top + self.bounds.bottom) / 2)))) if self.src.crs.is_geographic else round(GROUND / abs(self.src.transform.a)))
+            self.h = int(round(GROUND / (abs(self.src.transform.e) * 110574)) if self.src.crs.is_geographic else round(GROUND / abs(self.src.transform.e)))
+            self.w = max(self.w, 32); self.h = max(self.h, 32)
         # позиции плиток только там, где есть оцифровка: иначе сеть учится «границ нет» на чужих/неоцифрованных
         # участках скана, хотя линии там нарисованы. Один раз считаем грубую сетку клеток по размеру плитки.
         self.area = shapely.union_all(self.g.geometry.values)
@@ -169,6 +173,7 @@ def dice_loss(logits, target, eps=1.0):
     den = p.sum(dim=(1, 2)) + target.sum(dim=(1, 2)) + eps
     return 1 - (num / den).mean()
 
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--data', required=True); ap.add_argument('--out', required=True)
@@ -179,6 +184,7 @@ def main():
     ap.add_argument('--threads', type=int, default=0); ap.add_argument('--device', default='auto')
     ap.add_argument('--class-weight', type=float, default=1.0, help='вес ошибки по типам относительно границ')
     ap.add_argument('--pos-weight', type=float, default=2.0, help='вес пропущенной границы (границ на карте мало)')
+    ap.add_argument('--native', action='store_true', help='плитка = 256 пикселей скана (сетка = нативное разрешение, без апсемпла до 2 м)')
     ap.add_argument('--selfcheck', action='store_true', help='после обучения сверить с вашей оцифровкой на отложенных файлах')
     ap.add_argument('--check', action='store_true', help='только проверить пары и выйти')
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True)
@@ -200,7 +206,7 @@ def main():
     tr, va = [], []
     for tif, shp in pairs:
         try:
-            p = Pair(tif, shp, log=say)
+            p = Pair(tif, shp, log=say, native=a.native)
         except Exception as e:
             say('  ПРОПУСК %s: %s' % (os.path.basename(tif), e)); continue
         (va if os.path.splitext(os.path.basename(tif))[0].lower() in val_names else tr).append(p)
@@ -253,7 +259,7 @@ def main():
         torch.save(model.state_dict(), os.path.join(a.out, 'model_last.pt'))
         if score > best:
             best = score; torch.save(model.state_dict(), os.path.join(a.out, 'model.pt')); say('  лучшая модель сохранена: model.pt')
-    json.dump({'classes': CL, 'init': a.init, 'epochs': a.epochs, 'pairs': [os.path.basename(p.tif) for p in tr],
+    json.dump({'classes': CL, 'init': a.init, 'epochs': a.epochs, 'native': bool(a.native), 'pairs': [os.path.basename(p.tif) for p in tr],
                'val': [os.path.basename(p.tif) for p in va], 'best_score': best},
               open(os.path.join(a.out, 'model_meta.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     say('Готово. Модель: %s' % os.path.join(a.out, 'model.pt'))
