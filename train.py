@@ -198,7 +198,8 @@ def main():
     if not pairs: sys.exit('В папке %s нет пар «*.tif + *.shp» с одинаковым именем.' % a.data)
     val_names = {v.strip().lower() for v in a.val.split(',') if v.strip()}
     say('Найдено пар: %d' % len(pairs))
-    if not val_names and len(pairs) >= 2:
+    _all = a.val.strip().lower() in ('none', 'all', 'все')
+    if not val_names and len(pairs) >= 2 and not _all:
         av = os.path.splitext(os.path.basename(sorted(pairs)[-1][0]))[0]
         val_names = {av.lower()}; say('--val не указан: %s отложен, на нём будет проверка' % av)
     elif not val_names:
